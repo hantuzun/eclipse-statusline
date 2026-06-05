@@ -118,7 +118,6 @@ I_DIR=$(printf '\357\201\273')    # U+F07B  folder         (dir — non-repo fal
 I_REPO=$(printf '\357\220\201')   # U+F401  oct-repo        (repository, main tree)
 I_WT=$(printf '\357\220\277')     # U+F43F  oct-repo-clone  (repository, worktree)
 I_MODEL=$(printf '\357\222\274')  # U+F4BC  oct-cpu         (model — CPU die)
-I_CTX=$(printf '\356\277\205')    # U+EFC5  fa-memory       (context window — RAM/DIMM stick)
 I_AGE=$(printf '\357\207\232')    # U+F1DA  history         (commit age)
 I_COMMIT=$(printf '\357\220\227') # U+F417  git-commit      (commit subject)
 I_CHANGED=$(printf '\357\201\200') # U+F040 pencil          (changed-file count)
@@ -126,6 +125,8 @@ I_PR=$(printf '\357\220\207')     # U+F407  pull-request    (PR badge)
 I_GIT=$(printf '\356\202\240')    # U+E0A0  branch          (feature branches)
 I_MAIN=$(printf '\356\234\202')   # U+E702  git-logo        (main / master)
 I_WARN=$(printf '\357\201\261')   # U+F071  warning-triangle (stale window / abnormal git state)
+I_AC_ON=$(printf '\357\210\205')  # U+F205  fa-toggle-on    (auto-compact enabled)
+I_AC_OFF=$(printf '\357\210\204') # U+F204  fa-toggle-off   (auto-compact disabled)
 FILL=$(printf '\342\226\210')     # U+2588  full block      (bar fill)
 UP=$(printf '\342\206\221')       # U+2191  up arrow        (ahead of upstream)
 DOWN=$(printf '\342\206\223')     # U+2193  down arrow      (behind upstream)
@@ -251,7 +252,14 @@ cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline"
 ( umask 077; mkdir -p "$cache_dir" ) 2>/dev/null
 [ -d "$cache_dir" ] && CACHE="$cache_dir/${sid:-x}.cache" || CACHE=""   # no private dir -> caching off
 cage=99999
-[ -f "$CACHE" ] && cage=$(( now - $(stat -f %m "$CACHE" 2>/dev/null || stat -c %Y "$CACHE" 2>/dev/null || echo 0) ))
+if [ -f "$CACHE" ]; then
+  # GNU/busybox `stat -c %Y` first, THEN BSD `stat -f %m`: on Linux `stat -f`
+  # SUCCEEDS but prints a non-numeric mount point, so trying it first would feed a
+  # string into $(( )) and crash. The numeric guard backstops both implementations.
+  mtime=$(stat -c %Y "$CACHE" 2>/dev/null || stat -f %m "$CACHE" 2>/dev/null || echo 0)
+  case "$mtime" in ''|*[!0-9]*) mtime=0 ;; esac
+  cage=$(( now - mtime ))
+fi
 if [ "$cage" -lt 10 ]; then
   . "$CACHE"
 else
@@ -280,6 +288,7 @@ else
   branch=""; detached=0
   changed=0; ahead=0; behind=0; commit_subj=""; commit_ts=""; bicon=$I_GIT
   reponame=""; rel=""; wt=0; gitstate=""
+  ac=1   # auto-compact: default ON (overridden below from the settings layers)
   if command -v git >/dev/null 2>&1; then
     branch=$(git -C "$cwd" --no-optional-locks symbolic-ref --short HEAD 2>/dev/null)
     [ -z "$branch" ] && { branch=$(git -C "$cwd" --no-optional-locks rev-parse --short HEAD 2>/dev/null); [ -n "$branch" ] && detached=1; }
@@ -311,14 +320,36 @@ else
     [ -n "$ab" ] && { behind=$(printf '%s' "$ab" | cut -f1); ahead=$(printf '%s' "$ab" | cut -f2); }
   fi
 
+  # --- auto-compact: effective autoCompactEnabled across the settings layers
+  # Walk up from cwd to the nearest .claude/, read only files that exist, and take
+  # the first non-null in precedence order (project-local > project > user);
+  # default ON. Folded into the ~10s cache, so this costs one jq at most per window.
+  acroot="$cwd"
+  while [ -n "$acroot" ] && [ "$acroot" != "/" ]; do
+    [ -d "$acroot/.claude" ] && break
+    acroot=$(dirname "$acroot")
+  done
+  acfiles=""
+  for f in "$acroot/.claude/settings.local.json" "$acroot/.claude/settings.json" "$HOME/.claude/settings.json"; do
+    [ -f "$f" ] && acfiles="$acfiles $f"
+  done
+  if [ -n "$acfiles" ]; then
+    # NB: jq's `//` treats `false` as absent, so never use it to pick the value —
+    # filter nulls, then take the first element (or default true if none set).
+    acval=$(jq -s '[ .[].autoCompactEnabled | select(. != null) ] | if length > 0 then .[0] else true end' $acfiles 2>/dev/null)
+    [ "$acval" = "false" ] && ac=0 || ac=1
+  fi
+
   # --- persist (only when the private cache dir exists): atomic write -------
   [ -n "$CACHE" ] && { printf '%s\n' "$jqa"
     jq -nr --arg branch "$branch" --arg changed "$changed" --arg ahead "$ahead" --arg behind "$behind" \
            --arg commit_ts "$commit_ts" --arg bicon "$bicon" --arg commit_subj "$commit_subj" \
-           --arg reponame "$reponame" --arg rel "$rel" --arg wt "$wt" --arg gitstate "$gitstate" '
+           --arg reponame "$reponame" --arg rel "$rel" --arg wt "$wt" --arg gitstate "$gitstate" \
+           --arg ac "$ac" '
       @sh "branch=\($branch)", @sh "changed=\($changed)", @sh "ahead=\($ahead)", @sh "behind=\($behind)",
       @sh "commit_ts=\($commit_ts)", @sh "bicon=\($bicon)", @sh "commit_subj=\($commit_subj)",
-      @sh "reponame=\($reponame)", @sh "rel=\($rel)", @sh "wt=\($wt)", @sh "gitstate=\($gitstate)"'
+      @sh "reponame=\($reponame)", @sh "rel=\($rel)", @sh "wt=\($wt)", @sh "gitstate=\($gitstate)",
+      @sh "ac=\($ac)"'
   } > "$CACHE.$$" 2>/dev/null && mv "$CACHE.$$" "$CACHE" 2>/dev/null
 fi
 
@@ -350,12 +381,17 @@ if [ -n "$effort" ]; then
 fi
 if [ -n "$remaining" ]; then
   r=$(printf '%.0f' "$remaining")
-  ctxlabel="$I_CTX"; Wctx=5
+  # auto-compact toggle sits immediately right of the context (RAM) icon; OFF gets
+  # the warn splash, then we return to grey for the rest of the label.
+  # low remaining context -> amber (214) bar AND size label, matching the off toggle
+  ctxfg=250; ctxcol="$GREY"; [ "$r" -le 20 ] && { ctxfg=214; ctxcol="$WARN"; }
+  actog=$I_AC_ON; [ "$ac" = "0" ] && actog="${WARN}${I_AC_OFF}${GREY}"
+  ctxlabel="$actog"; Wctx=5
   if [ -n "$ctxsize" ]; then
-    ctxlabel="$I_CTX $(fmt_size "$ctxsize")"
+    ctxlabel="$actog ${ctxcol}$(fmt_size "$ctxsize")${GREY}"
     Wctx=$(( (ctxsize * 5 + 500000) / 1000000 )); [ "$Wctx" -lt 1 ] && Wctx=1; [ "$Wctx" -gt 5 ] && Wctx=5   # bar width tracks the cap
   fi
-  line="${line}${SEP}${GREY}${ctxlabel} ${RESET}$(bar "$r" "$Wctx")"
+  line="${line}${SEP}${GREY}${ctxlabel} ${RESET}$(bar "$r" "$Wctx" "$ctxfg")"
 fi
 line="${line}$(window "$fh_left" "$fh_reset" 18000 fmt_hm)"      # 5-hour window
 line="${line}$(window "$sd_left" "$sd_reset" 604800 fmt_dh)"     # 7-day window
