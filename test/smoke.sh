@@ -43,6 +43,30 @@ check garbage   "not valid json {{{"
 check traversal "{\"session_id\":\"../../pwn\",\"cwd\":\"/tmp\",$M}"
 check narrow    "{\"session_id\":\"s5\",\"cwd\":\"$R\",$M}" 24
 
+# crack: the lid-closed no-sleep segment, driven through its CRACK_DEADLINE test
+# seam. ∞ when armed forever, cigarette + countdown when timed, hidden when the
+# deadline is stale or garbage. (Glyphs: cigarette U+ED8C, infinity U+221E.)
+CRACK_DEADLINE="$TMP/crack.deadline"; export CRACK_DEADLINE
+CIG=$(printf '\356\266\214'); CINF=$(printf '\342\210\236')
+J="{\"session_id\":\"s6\",\"cwd\":\"/tmp\",$M}"
+printf 'inf\n' > "$CRACK_DEADLINE"
+check crack-inf "$J"
+grep -q "$CINF" "$TMP/out" || { echo "FAIL crack-inf: infinity glyph missing"; fail=1; }
+printf '%s\n' "$(( $(date +%s) + 114*60 ))" > "$CRACK_DEADLINE"
+check crack-timed "$J"
+grep -q "$CIG" "$TMP/out" || { echo "FAIL crack-timed: cigarette glyph missing"; fail=1; }
+# a very long arm must render in days ("3d 4h"); the +30s pads out clock drift
+printf '%s\n' "$(( $(date +%s) + 3*86400 + 4*3600 + 30 ))" > "$CRACK_DEADLINE"
+check crack-days "$J"
+grep -q "3d 4h" "$TMP/out" || { echo "FAIL crack-days: expected a 3d 4h countdown"; fail=1; }
+printf '1\n' > "$CRACK_DEADLINE"
+check crack-stale "$J"
+grep -q "$CIG" "$TMP/out" && { echo "FAIL crack-stale: segment should hide past the deadline"; fail=1; }
+printf 'bogus junk\n' > "$CRACK_DEADLINE"
+check crack-junk "$J"
+grep -q "$CIG" "$TMP/out" && { echo "FAIL crack-junk: segment should hide on garbage"; fail=1; }
+rm -f "$CRACK_DEADLINE"; unset CRACK_DEADLINE
+
 # security: every cache filename must be sanitized and stay inside the private dir
 cdir="$XDG_CACHE_HOME/claude-statusline"
 if [ -d "$cdir" ]; then

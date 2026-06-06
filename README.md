@@ -24,6 +24,7 @@ The expensive work is cached per session, so it stays cheap even at a 1-second r
 | context | a memory icon + the context-window cap (e.g. `1M`) + a usage bar |
 | 5h / 7d | the two rate-limit windows: a **moon** that waxes new→full as the window's time runs out, the time left, and a bar of the % remaining. Past its reset → an amber warning + full amber bar (the snapshot is stale; send a message to refresh) |
 | clock | a clock face for the nearest hour + `HH:MM`, colon blinking each second |
+| crack | *(optional)* only while a `crack` lid-closed no-sleep helper is armed — i.e. when `/var/run/crack.deadline` exists: an **amber** cigarette + the time until auto-revert, or `∞` when armed forever. Hidden on machines without it |
 
 **Line 2 — git** (only inside a repo with a commit):
 

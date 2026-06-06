@@ -28,7 +28,8 @@
 #          token counter on the RIGHT edge of this row, which we cannot control.
 #
 #   <host> host | <repo> repo[/subpath] | <cpu> model | <effort> effort |
-#       <mem> size <bar> | <moon> 5h-left <bar> | <moon> 7d-left <bar> | <clock> HH:MM
+#       <mem> size <bar> | <moon> 5h-left <bar> | <moon> 7d-left <bar> |
+#       <clock> HH:MM [| <cig> crack-left]
 #
 #   host    apple (local mac) or server (ssh / non-mac).
 #   repo    oct-repo in the main tree, oct-repo-clone in a worktree (the icon
@@ -45,6 +46,11 @@
 #   A window already PAST its reset shows an amber warning + full amber bar — the
 #           snapshot is stale; send a message to refresh it.
 #   clock   a clock face for the NEAREST hour + HH:MM, colon blinking by second.
+#   crack   only while `crack` (the lid-closed no-sleep tool) is armed: an amber
+#           cigarette + the time until auto-revert (minutes up to "Dd Hh" for a
+#           very long arm), or an infinity sign when armed forever ("inf" in
+#           the deadline file — no revert timer at all).
+#           Driven by crack's world-readable deadline file; hidden when absent.
 #
 # Line 2 — git. Only when in a repo with at least one commit.
 #
@@ -72,6 +78,8 @@
 #   .pr.{number,review_state} .............. PR badge
 # git (via `git -C "$cwd"`): branch, worktree layout, in-progress operation,
 #   change count, last-commit subject + time, ahead/behind upstream.
+# crack: /var/run/crack.deadline — the auto-revert epoch ("inf" = forever),
+#   written world-readable by the `crack` tool while armed; absent when off.
 #
 # -----------------------------------------------------------------------------
 # PERFORMANCE & DETERMINISM
@@ -127,10 +135,12 @@ I_MAIN=$(printf '\356\234\202')   # U+E702  git-logo        (main / master)
 I_WARN=$(printf '\357\201\261')   # U+F071  warning-triangle (stale window / abnormal git state)
 I_AC_ON=$(printf '\357\210\205')  # U+F205  fa-toggle-on    (auto-compact enabled)
 I_AC_OFF=$(printf '\357\210\204') # U+F204  fa-toggle-off   (auto-compact disabled)
+I_CRACK=$(printf '\356\266\214')  # U+ED8C  fa-smoking      (crack: lid-close sleep disabled)
 FILL=$(printf '\342\226\210')     # U+2588  full block      (bar fill)
 UP=$(printf '\342\206\221')       # U+2191  up arrow        (ahead of upstream)
 DOWN=$(printf '\342\206\223')     # U+2193  down arrow      (behind upstream)
 ELL=$(printf '\342\200\246')      # U+2026  ellipsis        (truncated subject)
+INF=$(printf '\342\210\236')      # U+221E  infinity        (crack armed forever)
 OK=$(printf '\342\234\223')       # U+2713  check           (PR approved)
 BAD=$(printf '\342\234\227')      # U+2717  cross           (PR changes-requested)
 
@@ -173,8 +183,9 @@ fi
 # fmt_hm SECS  -> "Hh Mm" / "Hh" / "Mm"               (the 5-hour countdown)
 fmt_hm()  { s=$1; [ "$s" -lt 0 ] && s=0; h=$((s / 3600)); m=$(((s % 3600) / 60))
   if [ "$h" -gt 0 ]; then [ "$m" -gt 0 ] && printf '%dh %dm' "$h" "$m" || printf '%dh' "$h"; else printf '%dm' "$m"; fi; }
-# fmt_dh SECS  -> "Dd Hh" / "Dd" / "Hh" / "Hh Mm" / "Mm"   (the 7-day countdown;
-#   below 5h it adds minutes, matching fmt_hm's resolution as a window winds down)
+# fmt_dh SECS  -> "Dd Hh" / "Dd" / "Hh" / "Hh Mm" / "Mm"   (the 7-day countdown
+#   and the crack segment; below 5h it adds minutes, matching fmt_hm's
+#   resolution as a window winds down)
 fmt_dh()  { s=$1; [ "$s" -lt 0 ] && s=0; d=$((s / 86400)); h=$(((s % 86400) / 3600)); m=$(((s % 3600) / 60))
   if   [ "$d" -gt 0 ];     then [ "$h" -gt 0 ] && printf '%dd %dh' "$d" "$h" || printf '%dd' "$d"
   elif [ "$s" -ge 18000 ]; then printf '%dh' "$h"
@@ -367,8 +378,25 @@ else
   dir="${I_DIR} ${home_path}"
 fi
 
+# --- crack: lid-close no-sleep state (recomputed every render) ------------
+# `crack` (the lid-closed no-sleep tool) leaves a world-readable deadline file
+# while armed: the auto-revert epoch for a timed arm, "inf" for forever. Absent
+# (every machine without crack) or already past (the detached revert timer
+# deletes it moments later) -> the segment hides. The `read` builtin keeps the
+# 1s countdown tick fork-free; CRACK_DEADLINE is a test seam, not a config knob.
+crackfile="${CRACK_DEADLINE:-/var/run/crack.deadline}"
+crack=""
+if [ -r "$crackfile" ]; then
+  cend=""; { IFS= read -r cend < "$crackfile"; } 2>/dev/null
+  case "$cend" in
+    inf)         crack="${I_CRACK}  ${INF}" ;;
+    ''|*[!0-9]*) ;;                              # garbage / vanished mid-read -> hide
+    *)           [ "$cend" -gt "$now" ] && crack="${I_CRACK}  $(fmt_dh $((cend - now)))" ;;
+  esac
+fi
+
 # =============================================================================
-# LINE 1 — host | dir | model | effort | context | 5h | 7d | clock
+# LINE 1 — host | dir | model | effort | context | 5h | 7d | clock | crack
 # Built by appending "${SEP}${GREY}…${RESET}" segments to $line. Plain string
 # concatenation (no subshells) keeps the hot path fork-free.
 # =============================================================================
@@ -396,6 +424,7 @@ fi
 line="${line}$(window "$fh_left" "$fh_reset" 18000 fmt_hm)"      # 5-hour window
 line="${line}$(window "$sd_left" "$sd_reset" 604800 fmt_dh)"     # 7-day window
 line="${line}${SEP}${clockicon} ${clock}"
+[ -n "$crack" ] && line="${line}${SEP}${WARN}${crack}${RESET}"   # always amber: lid closed, machine awake
 printf '%s\n' "$line"
 
 # =============================================================================
