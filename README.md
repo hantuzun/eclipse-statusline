@@ -19,7 +19,7 @@ The expensive work is cached per session, so it stays cheap even at a 1-second r
 |---|---|
 | host | hostname, with an Apple icon (local mac) or server icon (ssh / non-mac) |
 | repo | the **repo name** + any subpath — a distinct icon when you're in a git **worktree**; outside a repo it falls back to a folder icon + the `~`-collapsed path |
-| credits | *(optional)* only when `OPENROUTER_API_KEY` is in the environment: a dollar glyph + the [OpenRouter](https://openrouter.ai) credit balance left, refreshed in the background at most every 5 minutes (the bar never waits on the network) |
+| credits | *(optional)* only when `OPENROUTER_API_KEY` is in the environment: a dollar glyph + the [OpenRouter](https://openrouter.ai) credit balance left, refreshed in the background at most every 30 seconds (the bar never waits on the network) |
 | model | the model display name (the `(… context)` suffix is stripped) |
 | effort | a glyph for high / xhigh / max / ultracode; low & medium are text-only |
 | context | a memory icon + the context-window cap (e.g. `1M`) + a usage bar |
@@ -84,7 +84,7 @@ escape annotated with its `U+`codepoint and name, plus a one-line recipe for swa
 - The session id used as the cache filename is sanitized to `[A-Za-z0-9_-]`, so a crafted `session_id`
   cannot traverse out of that directory.
 - JSON fields are extracted with `jq`'s `@sh` quoting, so the sourced values can't inject shell.
-- The OpenRouter balance is fetched by a **detached background `curl`** at most every 5 minutes and
+- The OpenRouter balance is fetched by a **detached background `curl`** at most every 30 seconds and
   cached (as integer cents) in that same private directory — a render never waits on the network, and
   the API key itself is never written to disk.
 

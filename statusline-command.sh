@@ -37,7 +37,7 @@
 #           it falls back to a folder glyph + the ~-collapsed path.
 #   credits only when OPENROUTER_API_KEY is in the environment: a dollar glyph
 #           + the OpenRouter balance left, refreshed by a detached background
-#           curl at most every 5 minutes (a render never waits on the network).
+#           curl at most every 30s (a render never waits on the network).
 #   model   display name with the trailing " (… context)" stripped.
 #   effort  a glyph for high/xhigh/max/ultracode; low & medium are text-only.
 #   mem     a memory glyph + context-window cap (e.g. 1M) + a usage bar.
@@ -84,7 +84,7 @@
 # crack: /var/run/crack.deadline — the auto-revert epoch ("inf" = forever),
 #   written world-readable by the `crack` tool while armed; absent when off.
 # openrouter (only when OPENROUTER_API_KEY is set): GET /api/v1/credits — the
-#   balance left, cached as integer cents and refreshed at most every 5 min.
+#   balance left, cached as integer cents and refreshed at most every 30s.
 #
 # -----------------------------------------------------------------------------
 # PERFORMANCE & DETERMINISM
@@ -388,7 +388,7 @@ fi
 # An authenticated API call is far too slow for a 1s refresh, so the balance
 # lives in a private cache file as INTEGER CENTS (jq writes it; integer math
 # keeps render-side formatting POSIX-portable) and is re-fetched by a DETACHED
-# background curl at most every 5 minutes — a render only ever reads the file,
+# background curl at most every 30 seconds — a render only ever reads the file,
 # never the network, and the key is never written to disk. The pre-fetch touch
 # claims the window, so 1s renders can't stack concurrent fetches. Hidden when
 # the key is unset, the first fetch hasn't landed, or the response was junk.
@@ -408,7 +408,7 @@ if [ -n "$OPENROUTER_API_KEY" ] && [ -d "$cache_dir" ]; then
          orbal="${I_USD} $((orc / 100)).$(printf '%02d' $((orc % 100)))" ;;
     esac
   fi
-  if [ "$orage" -ge 300 ] && command -v curl >/dev/null 2>&1; then
+  if [ "$orage" -ge 30 ] && command -v curl >/dev/null 2>&1; then
     touch "$orfile" 2>/dev/null                # claim this fetch window
     ( curl -m 8 -fsS -H "Authorization: Bearer $OPENROUTER_API_KEY" \
         "${OPENROUTER_CREDITS_URL:-https://openrouter.ai/api/v1/credits}" 2>/dev/null \
