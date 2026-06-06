@@ -27,14 +27,17 @@
 # Line 1 — machine / session / budgets. Left-aligned; Claude Code paints its own
 #          token counter on the RIGHT edge of this row, which we cannot control.
 #
-#   <host> host | <repo> repo[/subpath] | <cpu> model | <effort> effort |
-#       <mem> size <bar> | <moon> 5h-left <bar> | <moon> 7d-left <bar> |
-#       <clock> HH:MM [| <cig> crack-left]
+#   <host> host | <repo> repo[/subpath] [| <usd> credits] | <cpu> model |
+#       <effort> effort | <mem> size <bar> | <moon> 5h-left <bar> |
+#       <moon> 7d-left <bar> | <clock> HH:MM [| <cig> crack-left]
 #
 #   host    apple (local mac) or server (ssh / non-mac).
 #   repo    oct-repo in the main tree, oct-repo-clone in a worktree (the icon
 #           itself is the worktree marker — no separate glyph). Outside any repo
 #           it falls back to a folder glyph + the ~-collapsed path.
+#   credits only when OPENROUTER_API_KEY is in the environment: a dollar glyph
+#           + the OpenRouter balance left, refreshed by a detached background
+#           curl at most every 5 minutes (a render never waits on the network).
 #   model   display name with the trailing " (… context)" stripped.
 #   effort  a glyph for high/xhigh/max/ultracode; low & medium are text-only.
 #   mem     a memory glyph + context-window cap (e.g. 1M) + a usage bar.
@@ -80,6 +83,8 @@
 #   change count, last-commit subject + time, ahead/behind upstream.
 # crack: /var/run/crack.deadline — the auto-revert epoch ("inf" = forever),
 #   written world-readable by the `crack` tool while armed; absent when off.
+# openrouter (only when OPENROUTER_API_KEY is set): GET /api/v1/credits — the
+#   balance left, cached as integer cents and refreshed at most every 5 min.
 #
 # -----------------------------------------------------------------------------
 # PERFORMANCE & DETERMINISM
@@ -136,6 +141,7 @@ I_WARN=$(printf '\357\201\261')   # U+F071  warning-triangle (stale window / abn
 I_AC_ON=$(printf '\357\210\205')  # U+F205  fa-toggle-on    (auto-compact enabled)
 I_AC_OFF=$(printf '\357\210\204') # U+F204  fa-toggle-off   (auto-compact disabled)
 I_CRACK=$(printf '\356\266\214')  # U+ED8C  fa-smoking      (crack: lid-close sleep disabled)
+I_USD=$(printf '\357\205\225')    # U+F155  fa-dollar       (openrouter credits left)
 FILL=$(printf '\342\226\210')     # U+2588  full block      (bar fill)
 UP=$(printf '\342\206\221')       # U+2191  up arrow        (ahead of upstream)
 DOWN=$(printf '\342\206\223')     # U+2193  down arrow      (behind upstream)
@@ -378,6 +384,44 @@ else
   dir="${I_DIR} ${home_path}"
 fi
 
+# --- openrouter: dollar credits left (only when OPENROUTER_API_KEY is set) -
+# An authenticated API call is far too slow for a 1s refresh, so the balance
+# lives in a private cache file as INTEGER CENTS (jq writes it; integer math
+# keeps render-side formatting POSIX-portable) and is re-fetched by a DETACHED
+# background curl at most every 5 minutes — a render only ever reads the file,
+# never the network, and the key is never written to disk. The pre-fetch touch
+# claims the window, so 1s renders can't stack concurrent fetches. Hidden when
+# the key is unset, the first fetch hasn't landed, or the response was junk.
+# OPENROUTER_CREDITS_URL is a test seam (curl accepts file:// URLs).
+orbal=""
+if [ -n "$OPENROUTER_API_KEY" ] && [ -d "$cache_dir" ]; then
+  orfile="$cache_dir/openrouter.credits"
+  orage=99999
+  if [ -f "$orfile" ]; then
+    ormt=$(stat -c %Y "$orfile" 2>/dev/null || stat -f %m "$orfile" 2>/dev/null || echo 0)
+    case "$ormt" in ''|*[!0-9]*) ormt=0 ;; esac
+    orage=$(( now - ormt ))
+    orc=""; { IFS= read -r orc < "$orfile"; } 2>/dev/null
+    case "$orc" in
+      ''|*[!0-9]*) ;;                          # empty (fetch pending) / garbage -> hide
+      *) orc=${orc#"${orc%%[!0]*}"}; orc=${orc:-0}   # strip leading zeros: "0042" would parse as octal in $(( ))
+         orbal="${I_USD} $((orc / 100)).$(printf '%02d' $((orc % 100)))" ;;
+    esac
+  fi
+  if [ "$orage" -ge 300 ] && command -v curl >/dev/null 2>&1; then
+    touch "$orfile" 2>/dev/null                # claim this fetch window
+    ( curl -m 8 -fsS -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+        "${OPENROUTER_CREDITS_URL:-https://openrouter.ai/api/v1/credits}" 2>/dev/null \
+      | jq -r '.data | select(.total_credits != null)
+               | (.total_credits - (.total_usage // 0)) * 100 | round
+               | if . < 0 then 0 else . end' > "$orfile.$$" 2>/dev/null
+      # only an actual number replaces the cache; an empty result (curl/jq/auth
+      # failure) is dropped, keeping the last good value until the next window
+      if [ -s "$orfile.$$" ]; then mv "$orfile.$$" "$orfile"; else rm -f "$orfile.$$"; fi
+    ) </dev/null >/dev/null 2>&1 &
+  fi
+fi
+
 # --- crack: lid-close no-sleep state (recomputed every render) ------------
 # `crack` (the lid-closed no-sleep tool) leaves a world-readable deadline file
 # while armed: the auto-revert epoch for a timed arm, "inf" for forever. Absent
@@ -396,13 +440,15 @@ if [ -r "$crackfile" ]; then
 fi
 
 # =============================================================================
-# LINE 1 — host | dir | model | effort | context | 5h | 7d | clock | crack
+# LINE 1 — host | dir | credits | model | effort | context | 5h | 7d | clock | crack
 # Built by appending "${SEP}${GREY}…${RESET}" segments to $line. Plain string
 # concatenation (no subshells) keeps the hot path fork-free.
 # =============================================================================
 line=""
 [ -n "$host" ] && line="${GREY}${hosticon} ${host}${RESET}${SEP}"
-line="${line}${dir}${SEP}${GREY}${I_MODEL} ${model}${RESET}"
+line="${line}${dir}"
+[ -n "$orbal" ] && line="${line}${SEP}${GREY}${orbal}${RESET}"   # openrouter credits left
+line="${line}${SEP}${GREY}${I_MODEL} ${model}${RESET}"
 if [ -n "$effort" ]; then
   ei=$(effort_icon "$effort")
   [ -n "$ei" ] && line="${line}${SEP}${GREY}${ei} ${effort}${RESET}" || line="${line}${SEP}${GREY}${effort}${RESET}"

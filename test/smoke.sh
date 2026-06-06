@@ -13,6 +13,7 @@ SL="$here/statusline-command.sh"
 TMP=$(mktemp -d)
 HOME="$TMP/home"; XDG_CACHE_HOME="$TMP/cache"; export HOME XDG_CACHE_HOME
 mkdir -p "$HOME"
+unset OPENROUTER_API_KEY OPENROUTER_CREDITS_URL CRACK_DEADLINE   # a dev machine's env must not leak in
 fail=0
 M='"model":{"display_name":"Opus 4.8 (1M context)","id":"x"}'
 
@@ -66,6 +67,44 @@ printf 'bogus junk\n' > "$CRACK_DEADLINE"
 check crack-junk "$J"
 grep -q "$CIG" "$TMP/out" && { echo "FAIL crack-junk: segment should hide on garbage"; fail=1; }
 rm -f "$CRACK_DEADLINE"; unset CRACK_DEADLINE
+
+# openrouter: the dollar-credits segment, read path first — a FRESH cache file
+# (integer cents) means no background fetch fires, so these run offline. Then
+# the fetch path end-to-end through the OPENROUTER_CREDITS_URL file:// seam.
+# (Glyph: dollar U+F155.)
+USD=$(printf '\357\205\225')
+OPENROUTER_API_KEY="sk-or-smoke-test"; export OPENROUTER_API_KEY
+orfile="$XDG_CACHE_HOME/claude-statusline/openrouter.credits"
+mkdir -p "${orfile%/*}"
+J="{\"session_id\":\"s7\",\"cwd\":\"/tmp\",$M}"
+printf '104350\n' > "$orfile"
+check or-cached "$J"
+grep -q "$USD 1043.50" "$TMP/out" || { echo "FAIL or-cached: expected 1043.50"; fail=1; }
+# leading zeros must not parse as octal, and cents must zero-pad
+printf '0007\n' > "$orfile"
+check or-cents "$J"
+grep -q "$USD 0.07" "$TMP/out" || { echo "FAIL or-cents: expected 0.07"; fail=1; }
+printf 'NaN dollars\n' > "$orfile"
+check or-junk "$J"
+grep -q "$USD" "$TMP/out" && { echo "FAIL or-junk: segment should hide on garbage"; fail=1; }
+printf '104350\n' > "$orfile"
+unset OPENROUTER_API_KEY
+check or-nokey "$J"
+grep -q "$USD" "$TMP/out" && { echo "FAIL or-nokey: segment should hide without the key"; fail=1; }
+if command -v curl >/dev/null 2>&1; then
+  OPENROUTER_API_KEY="sk-or-smoke-test"; export OPENROUTER_API_KEY
+  printf '{"data":{"total_credits":12.5,"total_usage":2.15}}' > "$TMP/credits.json"
+  OPENROUTER_CREDITS_URL="file://$TMP/credits.json"; export OPENROUTER_CREDITS_URL
+  rm -f "$orfile"
+  check or-fetch-arm "$J"                       # a missing cache arms the background fetch
+  i=0; while [ "$i" -lt 40 ] && ! [ -s "$orfile" ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(cat "$orfile" 2>/dev/null)" = "1035" ] || { echo "FAIL or-fetch-arm: cache holds '$(cat "$orfile" 2>/dev/null)', wanted 1035 cents"; fail=1; }
+  check or-fetched "$J"
+  grep -q "$USD 10.35" "$TMP/out" || { echo "FAIL or-fetched: expected 10.35"; fail=1; }
+  unset OPENROUTER_API_KEY OPENROUTER_CREDITS_URL
+else
+  echo "skip or-fetch (no curl)"
+fi
 
 # security: every cache filename must be sanitized and stay inside the private dir
 cdir="$XDG_CACHE_HOME/claude-statusline"
