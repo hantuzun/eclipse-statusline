@@ -35,9 +35,12 @@
 #   repo    oct-repo in the main tree, oct-repo-clone in a worktree (the icon
 #           itself is the worktree marker — no separate glyph). Outside any repo
 #           it falls back to a folder glyph + the ~-collapsed path.
-#   credits only when OPENROUTER_API_KEY is in the environment: a dollar glyph
+#   credits only when OPENROUTER_API_KEY is set — in the environment, or in a
+#           .env at/above the session cwd (read, never sourced): a dollar glyph
 #           + the OpenRouter balance left, refreshed by a detached background
-#           curl at most every 30s (a render never waits on the network).
+#           curl at most every 5s (a render never waits on the network).
+#           The value `keychain` is a non-secret sentinel: the real key is
+#           read from the macOS keychain inside that background fetch.
 #   model   display name with the trailing " (… context)" stripped.
 #   effort  a glyph for high/xhigh/max/ultracode; low & medium are text-only.
 #   mem     a memory glyph + context-window cap (e.g. 1M) + a usage bar.
@@ -83,8 +86,9 @@
 #   change count, last-commit subject + time, ahead/behind upstream.
 # crack: /var/run/crack.deadline — the auto-revert epoch ("inf" = forever),
 #   written world-readable by the `crack` tool while armed; absent when off.
-# openrouter (only when OPENROUTER_API_KEY is set): GET /api/v1/credits — the
-#   balance left, cached as integer cents and refreshed at most every 30s.
+# openrouter (only when OPENROUTER_API_KEY is set — in the environment or in a
+#   .env at/above the cwd): GET /api/v1/credits — the balance left, cached as
+#   integer cents and refreshed at most every 5s.
 #
 # -----------------------------------------------------------------------------
 # PERFORMANCE & DETERMINISM
@@ -388,13 +392,52 @@ fi
 # An authenticated API call is far too slow for a 1s refresh, so the balance
 # lives in a private cache file as INTEGER CENTS (jq writes it; integer math
 # keeps render-side formatting POSIX-portable) and is re-fetched by a DETACHED
-# background curl at most every 30 seconds — a render only ever reads the file,
+# background curl at most every 5 seconds — a render only ever reads the file,
 # never the network, and the key is never written to disk. The pre-fetch touch
 # claims the window, so 1s renders can't stack concurrent fetches. Hidden when
 # the key is unset, the first fetch hasn't landed, or the response was junk.
 # OPENROUTER_CREDITS_URL is a test seam (curl accepts file:// URLs).
+#
+# The key comes from the environment, or — since Claude Code only inherits the
+# shell that LAUNCHED it, never a project's dotfiles — from the first
+# OPENROUTER_API_KEY= line of a .env found walking UP from the session cwd (so
+# a key in the project root works from any subdirectory). The .env is NEVER
+# sourced: the one line is read, unquoted, and charset-whitelisted, so a
+# hostile .env can't inject shell or smuggle CRLF headers into curl.
+#
+# Either source may hold the literal value `keychain` instead of a real key —
+# a non-secret sentinel saying "the key is in the macOS keychain". The secret
+# is then resolved inside the background fetch (see below) via the sanctioned
+# wrapper ~/.claude/bin/openrouter-key, so nothing env-visible or on-disk ever
+# holds it. Store it in the keychain under service OPENROUTER_API_KEY with
+#   security add-generic-password -a "$USER" -s OPENROUTER_API_KEY -w
+# (the trailing bare -w prompts for the value, keeping it out of shell history
+# too), then set OPENROUTER_API_KEY=keychain wherever convenient.
+orkey="$OPENROUTER_API_KEY"
+if [ -z "$orkey" ]; then
+  CR=$(printf '\r'); d="$cwd"
+  while [ -n "$d" ]; do
+    if [ -f "$d/.env" ] && [ -r "$d/.env" ]; then
+      while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in export\ OPENROUTER_API_KEY=*|OPENROUTER_API_KEY=*)
+          orkey=${l#export }; orkey=${orkey#OPENROUTER_API_KEY=}
+          orkey=${orkey%"$CR"}                       # a CRLF-saved .env must not leak \r
+          case "$orkey" in
+            \"*\") orkey=${orkey#\"}; orkey=${orkey%\"} ;;
+            \'*\') orkey=${orkey#\'}; orkey=${orkey%\'} ;;
+          esac
+          break ;;
+        esac
+      done < "$d/.env"
+      [ -n "$orkey" ] && break
+    fi
+    [ "$d" = "/" ] && break
+    d=${d%/*}; [ -z "$d" ] && d=/
+  done
+fi
+case "$orkey" in *[!A-Za-z0-9._-]*) orkey="" ;; esac   # key charset only — nothing else may reach the curl header
 orbal=""
-if [ -n "$OPENROUTER_API_KEY" ] && [ -d "$cache_dir" ]; then
+if [ -n "$orkey" ] && [ -d "$cache_dir" ]; then
   orfile="$cache_dir/openrouter.credits"
   orage=99999
   if [ -f "$orfile" ]; then
@@ -408,9 +451,22 @@ if [ -n "$OPENROUTER_API_KEY" ] && [ -d "$cache_dir" ]; then
          orbal="${I_USD} $((orc / 100)).$(printf '%02d' $((orc % 100)))" ;;
     esac
   fi
-  if [ "$orage" -ge 30 ] && command -v curl >/dev/null 2>&1; then
+  if [ "$orage" -ge 5 ] && command -v curl >/dev/null 2>&1; then
     touch "$orfile" 2>/dev/null                # claim this fetch window
-    ( curl -m 8 -fsS -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+    # -m 4 < the 5s window, so a hung fetch dies before the next one can arm:
+    # at most ONE curl is ever in flight, no matter how slow the network is
+    ( # "keychain" is a SENTINEL, not a key: the real secret stays in the macOS
+      # keychain and is resolved only HERE, inside the detached fetch — it never
+      # enters the statusline's environment (where `ps -wwE` or any child
+      # process could read it), never touches disk, and never costs the 1s
+      # render path a keychain fork. Resolution goes through the sanctioned
+      # wrapper ~/.claude/bin/openrouter-key (the only audited keychain read),
+      # not security(1) directly.
+      if [ "$orkey" = "keychain" ]; then
+        orkey=$("$HOME/.claude/bin/openrouter-key" 2>/dev/null)
+        case "$orkey" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac   # same whitelist as the .env path
+      fi
+      curl -m 4 -fsS -H "Authorization: Bearer $orkey" \
         "${OPENROUTER_CREDITS_URL:-https://openrouter.ai/api/v1/credits}" 2>/dev/null \
       | jq -r '.data | select(.total_credits != null)
                | (.total_credits - (.total_usage // 0)) * 100 | round

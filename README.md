@@ -19,7 +19,7 @@ The expensive work is cached per session, so it stays cheap even at a 1-second r
 |---|---|
 | host | hostname, with an Apple icon (local mac) or server icon (ssh / non-mac) |
 | repo | the **repo name** + any subpath — a distinct icon when you're in a git **worktree**; outside a repo it falls back to a folder icon + the `~`-collapsed path |
-| credits | *(optional)* only when `OPENROUTER_API_KEY` is in the environment: a dollar glyph + the [OpenRouter](https://openrouter.ai) credit balance left, refreshed in the background at most every 30 seconds (the bar never waits on the network) |
+| credits | *(optional)* only when `OPENROUTER_API_KEY` is set — in the environment, or in a `.env` at/above the project directory: a dollar glyph + the [OpenRouter](https://openrouter.ai) credit balance left, refreshed in the background at most every 5 seconds (the bar never waits on the network) |
 | model | the model display name (the `(… context)` suffix is stripped) |
 | effort | a glyph for high / xhigh / max / ultracode; low & medium are text-only |
 | context | a memory icon + the context-window cap (e.g. `1M`) + a usage bar |
@@ -84,9 +84,22 @@ escape annotated with its `U+`codepoint and name, plus a one-line recipe for swa
 - The session id used as the cache filename is sanitized to `[A-Za-z0-9_-]`, so a crafted `session_id`
   cannot traverse out of that directory.
 - JSON fields are extracted with `jq`'s `@sh` quoting, so the sourced values can't inject shell.
-- The OpenRouter balance is fetched by a **detached background `curl`** at most every 30 seconds and
+- The OpenRouter balance is fetched by a **detached background `curl`** at most every 5 seconds and
   cached (as integer cents) in that same private directory — a render never waits on the network, and
-  the API key itself is never written to disk.
+  the API key itself is never written to disk. A project `.env` is **read, never sourced**, and the
+  extracted key is charset-whitelisted before it can reach the `curl` header.
+- Safest on a mac: store the key in the **Keychain** and set the non-secret sentinel
+  `OPENROUTER_API_KEY=keychain` (in `~/.env` or your shell). The real key is then resolved
+  **only inside the detached background fetch** — via the wrapper `~/.claude/bin/openrouter-key`,
+  which scopes the keychain read to that one process — so it never appears in any process's
+  environment (`ps -wwE`), in shell history, or in a plaintext file:
+  ```sh
+  security add-generic-password -a "$USER" -s OPENROUTER_API_KEY -w   # prompts for the key
+  echo 'OPENROUTER_API_KEY=keychain' >> ~/.env
+  ```
+  The sentinel needs a `~/.claude/bin/openrouter-key` wrapper on the resolving machine that prints
+  the key (e.g. `exec security find-generic-password -s OPENROUTER_API_KEY -w`); without it the
+  `keychain` value is simply ignored.
 
 ## License
 
